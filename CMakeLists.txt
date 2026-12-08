@@ -74,32 +74,21 @@ target_sources(${PROJECT_NAME} PRIVATE
 	${imgui_SOURCE_DIR}/imgui_widgets.cpp
 )
 
-# Compile shaders
-find_program(GLSLC_FOUND glslc)
-if(GLSLC_FOUND)
-	set(_SHADER_BINARIES)
+# Embed compiled SPIR-V so the executable can start from any directory.
+find_program(GLSLC_EXECUTABLE glslc HINTS "$ENV{VULKAN_SDK}/bin" REQUIRED)
+find_path(GLM_INCLUDE_DIR glm/glm.hpp HINTS ${Vulkan_INCLUDE_DIRS} REQUIRED)
+set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${shader_dir}")
+target_include_directories(${PROJECT_NAME} PRIVATE "${shader_dir}" "${GLM_INCLUDE_DIR}")
 
-	macro(compile_shader SHADER_FILE)
-		set(SHADER_SOURCE ${CMAKE_SOURCE_DIR}/shaders/${SHADER_FILE})
-		set(SHADER_BINARY ${SHADER_FILE}.spv)
-		set(SHADER_BINARY_PATH ${CMAKE_SOURCE_DIR}/shaders/${SHADER_BINARY})
-
-		add_custom_command(
-			OUTPUT ${SHADER_BINARY_PATH}
-			COMMAND glslc ${SHADER_SOURCE} -o ${SHADER_BINARY_PATH}
-			DEPENDS ${SHADER_SOURCE}
-			COMMENT "Compiling ${SHADER_FILE} shader"
-		)
-
-		list(APPEND _SHADER_BINARIES ${SHADER_BINARY_PATH})
-	endmacro()
-
-	# To compile shader file, use compile_shader function with a file name
-	# of a shader inside shaders directory. See example below:
-
-	# compile_shader(example.vert)
-	# compile_shader(example.frag)
-
-	add_custom_target(shaders DEPENDS ${_SHADER_BINARIES})
-	add_dependencies(${PROJECT_NAME} shaders)
-endif()
+foreach(shader cube.vert cube.frag)
+    set(source_shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}")
+    set(compiled_shader "${shader_dir}/${shader}.inc")
+    add_custom_command(
+        OUTPUT "${compiled_shader}"
+        COMMAND "${GLSLC_EXECUTABLE}" -mfmt=num "${source_shader}" -o "${compiled_shader}"
+        DEPENDS "${source_shader}"
+        VERBATIM
+    )
+    target_sources(${PROJECT_NAME} PRIVATE "${compiled_shader}")
+endforeach()
