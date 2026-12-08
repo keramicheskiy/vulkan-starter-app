@@ -16,10 +16,10 @@ using graphics::internal::context;
 
 struct Vertex {
     glm::vec3 position;
-    glm::vec3 color;
+    glm::vec3 normal;
 };
 
-// Four vertices per face keep each face a single color.
+// Four vertices per face keep each face flat shaded.
 const glm::vec3 corners[] = {
     {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,1,-1},
     {-1,-1, 1}, {1,-1, 1}, {1,1, 1}, {-1,1, 1},
@@ -27,10 +27,6 @@ const glm::vec3 corners[] = {
 const int faces[6][4] = {
     {4,5,6,7}, {1,0,3,2}, {5,1,2,6},
     {0,4,7,3}, {7,6,2,3}, {0,1,5,4},
-};
-const glm::vec3 colors[] = {
-    {0.12f,0.65f,0.85f}, {0.75f,0.30f,0.22f}, {0.12f,0.40f,0.68f},
-    {0.25f,0.70f,0.55f}, {0.90f,0.72f,0.30f}, {0.52f,0.35f,0.68f},
 };
 struct Mesh {
     std::array<Vertex, 24> vertices;
@@ -44,12 +40,97 @@ VkPipeline pipeline{};
 float rotationDegrees = 0;
 bool orthographic = false;
 
+// These vec4 fields follow the std140 layout in cube.frag.
+struct Lighting {
+    glm::vec4 eyePosition, towardCameraOrtho, towardLight;
+    glm::vec4 lightRadiance, ambientRadiance, albedo, specular;
+};
+struct Transform {
+    glm::mat4 model, viewProjection;
+};
+static_assert(sizeof(Lighting) == 7 * 16 && sizeof(Transform) == 128);
+
+struct Camera {
+    glm::vec3 position{3, 2.4f, 4};
+    float yaw = -126.87f, pitch = -25.64f, fov = 45;
+};
+struct Sun {
+    float azimuth = 50, elevation = 54, intensity = 0.9f;
+    glm::vec3 color{1.0f, 0.94f, 0.84f};
+    glm::vec3 ambientColor{1};
+    float ambientIntensity = 0.14f;
+};
+struct Material {
+    glm::vec3 albedo{0.12f, 0.52f, 0.76f};
+    glm::vec3 specular{0.65f};
+    float shininess = 32;
+};
+Camera camera;
+Sun sun;
+Material material;
+VkDescriptorSetLayout lightingLayout{};
+VkDescriptorPool descriptorPool{};
+VkDescriptorSet lightingSet{};
+VkBuffer lightingBuffer{};
+VmaAllocation lightingAllocation{};
+
+glm::vec3 direction(float yawDegrees, float pitchDegrees) {
+    const float yaw = glm::radians(yawDegrees);
+    const float pitch = glm::radians(pitchDegrees);
+    return {glm::cos(pitch) * glm::cos(yaw), glm::sin(pitch), glm::cos(pitch) * glm::sin(yaw)};
+}
+
+bool createLightingResources() {
+    const VkBufferCreateInfo bufferInfo{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = sizeof(Lighting),
+        .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+    };
+    const VmaAllocationCreateInfo memory{
+        .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO,
+    };
+    if (vmaCreateBuffer(context.allocator, &bufferInfo, &memory, &lightingBuffer,
+                        &lightingAllocation, nullptr) != VK_SUCCESS)
+        return false;
+    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+                                               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    const VkDescriptorSetLayoutCreateInfo layoutInfo{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = 1, .pBindings = &binding,
+    };
+    if (vkCreateDescriptorSetLayout(context.device, &layoutInfo, nullptr, &lightingLayout) != VK_SUCCESS)
+        return false;
+    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
+    const VkDescriptorPoolCreateInfo poolInfo{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
+        .poolSizeCount = 1, .pPoolSizes = &size,
+    };
+    if (vkCreateDescriptorPool(context.device, &poolInfo, nullptr, &descriptorPool) != VK_SUCCESS)
+        return false;
+    const VkDescriptorSetAllocateInfo allocInfo{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = descriptorPool,
+        .descriptorSetCount = 1, .pSetLayouts = &lightingLayout,
+    };
+    if (vkAllocateDescriptorSets(context.device, &allocInfo, &lightingSet) != VK_SUCCESS)
+        return false;
+    const VkDescriptorBufferInfo buffer{lightingBuffer, 0, sizeof(Lighting)};
+    const VkWriteDescriptorSet write{
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = lightingSet, .dstBinding = 0,
+        .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &buffer,
+    };
+    vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
+    return true;
+}
+
 bool createMesh() {
     Mesh mesh{};
     constexpr int triangles[] = {0, 1, 2, 2, 3, 0};
     for (int face = 0; face < 6; ++face) {
+        const int* f = faces[face];
+        const auto normal = glm::normalize(glm::cross(corners[f[1]] - corners[f[0]],
+                                                      corners[f[2]] - corners[f[0]]));
         for (int i = 0; i < 4; ++i)
-            mesh.vertices[4 * face + i] = {corners[faces[face][i]], colors[face]};
+            mesh.vertices[4 * face + i] = {corners[faces[face][i]], normal};
         for (int i = 0; i < 6; ++i)
             mesh.indices[6 * face + i] = uint16_t(4 * face + triangles[i]);
     }
@@ -88,9 +169,10 @@ VkShaderModule shaderModule(const uint32_t* code, size_t bytes) {
 }
 
 bool createPipeline(VkShaderModule vertex, VkShaderModule fragment) {
-    const VkPushConstantRange transform{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4)};
+    const VkPushConstantRange transform{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Transform)};
     const VkPipelineLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1, .pSetLayouts = &lightingLayout,
         .pushConstantRangeCount = 1, .pPushConstantRanges = &transform,
     };
     if (vkCreatePipelineLayout(context.device, &layoutInfo, nullptr, &layout) != VK_SUCCESS)
@@ -104,7 +186,7 @@ bool createPipeline(VkShaderModule vertex, VkShaderModule fragment) {
     const VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
     const VkVertexInputAttributeDescription attributes[] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
-        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, color)},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
     };
     const VkPipelineVertexInputStateCreateInfo inputs{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
@@ -158,11 +240,24 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
     const float aspect = float(extent.width) / float(extent.height);
     glm::mat4 projection = orthographic
         ? glm::ortho(-2.5f * aspect, 2.5f * aspect, -2.5f, 2.5f, 0.1f, 50.0f)
-        : glm::perspective(glm::radians(45.0f), aspect, 0.1f, 50.0f);
+        : glm::perspective(glm::radians(camera.fov), aspect, 0.1f, 50.0f);
     projection[1][1] *= -1; // Vulkan viewport Y points down.
-    const auto view = glm::lookAt(glm::vec3(3, 2.4f, 4), glm::vec3(0), glm::vec3(0, 1, 0));
+    const auto forward = direction(camera.yaw, camera.pitch);
+    const auto view = glm::lookAt(camera.position, camera.position + forward, glm::vec3(0, 1, 0));
     const auto model = glm::rotate(glm::mat4(1), glm::radians(rotationDegrees), glm::vec3(0, 1, 0));
-    const auto mvp = projection * view * model;
+    const Transform transform{model, projection * view};
+    const Lighting lighting{
+        glm::vec4(camera.position, 1), glm::vec4(-forward, orthographic ? 1.0f : 0.0f),
+        glm::vec4(direction(sun.azimuth, sun.elevation), 0),
+        glm::vec4(sun.color * sun.intensity, 0), glm::vec4(sun.ambientColor * sun.ambientIntensity, 0),
+        glm::vec4(material.albedo, 1), glm::vec4(material.specular, material.shininess),
+    };
+    // prepare() waited for the single in-flight frame before this host write.
+    if (vmaCopyMemoryToAllocation(context.allocator, &lighting, lightingAllocation, 0,
+                                  sizeof(lighting)) != VK_SUCCESS) {
+        std::cerr << "Failed to update lighting uniform buffer\n";
+        return;
+    }
 
     const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
     const VkRect2D scissor{{0, 0}, extent};
@@ -172,7 +267,8 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindVertexBuffers(cmd, 0, 1, &meshBuffer, &offset);
     vkCmdBindIndexBuffer(cmd, meshBuffer, offsetof(Mesh, indices), VK_INDEX_TYPE_UINT16);
-    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(mvp), &mvp);
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &lightingSet, 0, nullptr);
     vkCmdDrawIndexed(cmd, 36, 1, 0, 0, 0);
 }
 } // namespace
@@ -180,7 +276,7 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
 bool initialize() {
     const auto vertex = shaderModule(vertexCode, sizeof(vertexCode));
     const auto fragment = shaderModule(fragmentCode, sizeof(fragmentCode));
-    const bool ready = vertex && fragment && createMesh() && createPipeline(vertex, fragment);
+    const bool ready = vertex && fragment && createMesh() && createLightingResources() && createPipeline(vertex, fragment);
     vkDestroyShaderModule(context.device, vertex, nullptr);
     vkDestroyShaderModule(context.device, fragment, nullptr);
     if (!ready) {
@@ -194,14 +290,48 @@ void shutdown() {
     vkQueueWaitIdle(context.graphics_queue);
     vkDestroyPipeline(context.device, pipeline, nullptr);
     vkDestroyPipelineLayout(context.device, layout, nullptr);
+    vkDestroyDescriptorPool(context.device, descriptorPool, nullptr);
+    vkDestroyDescriptorSetLayout(context.device, lightingLayout, nullptr);
+    vmaDestroyBuffer(context.allocator, lightingBuffer, lightingAllocation);
     vmaDestroyBuffer(context.allocator, meshBuffer, meshAllocation);
 }
 
 void update(double) {
     ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Lab 1 - Cube", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::Checkbox("Orthographic projection", &orthographic);
-    ImGui::SliderFloat("Rotation Y", &rotationDegrees, -180, 180, "%.0f deg");
+    ImGui::Begin("Lab 2 - Camera and lighting", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    if (ImGui::BeginTabBar("Controls")) {
+        if (ImGui::BeginTabItem("Camera")) {
+            ImGui::DragFloat3("Position", &camera.position.x, 0.025f);
+            ImGui::SliderFloat("Yaw", &camera.yaw, -180, 180, "%.1f deg");
+            ImGui::SliderFloat("Pitch", &camera.pitch, -89, 89, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::Checkbox("Orthographic projection", &orthographic);
+            ImGui::BeginDisabled(orthographic);
+            ImGui::SliderFloat("Field of view", &camera.fov, 20, 100, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            if (ImGui::Button("Reset camera")) {
+                camera = Camera{};
+                orthographic = false;
+            }
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Light")) {
+            ImGui::SliderFloat("Sun azimuth", &sun.azimuth, -180, 180, "%.0f deg");
+            ImGui::SliderFloat("Sun elevation", &sun.elevation, -90, 90, "%.0f deg");
+            ImGui::ColorEdit3("Sun color", &sun.color.x);
+            ImGui::SliderFloat("Intensity", &sun.intensity, 0, 3, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::ColorEdit3("Ambient color", &sun.ambientColor.x);
+            ImGui::SliderFloat("Ambient intensity", &sun.ambientIntensity, 0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Material")) {
+            ImGui::ColorEdit3("Albedo", &material.albedo.x);
+            ImGui::ColorEdit3("Specular color", &material.specular.x);
+            ImGui::SliderFloat("Shininess", &material.shininess, 1, 128, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Cube rotation Y", &rotationDegrees, -180, 180, "%.0f deg");
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
     ImGui::End();
 }
 
