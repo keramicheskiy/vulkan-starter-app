@@ -1,4 +1,5 @@
 #include "application.hpp"
+#include "cube_assets.hpp"
 
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 #include <glm/glm.hpp>
@@ -17,6 +18,7 @@ using graphics::internal::context;
 struct Vertex {
     glm::vec3 position;
     glm::vec3 normal;
+    glm::vec2 uv;
 };
 
 // Four vertices per face keep each face flat shaded.
@@ -33,8 +35,7 @@ struct Mesh {
     std::array<uint16_t, 36> indices;
 };
 
-VkBuffer meshBuffer{};
-VmaAllocation meshAllocation{};
+CubeAssets assets;
 VkPipelineLayout layout{};
 VkPipeline pipeline{};
 float rotationDegrees = 0;
@@ -43,12 +44,13 @@ bool orthographic = false;
 // These vec4 fields follow the std140 layout in cube.frag.
 struct Lighting {
     glm::vec4 eyePosition, towardCameraOrtho, towardLight;
-    glm::vec4 lightRadiance, ambientRadiance, albedo, specular;
+    glm::vec4 lightRadiance, ambientRadiance;
 };
-struct Transform {
+struct ModelUniform {
     glm::mat4 model, viewProjection;
+    glm::vec4 tint, specular;
 };
-static_assert(sizeof(Lighting) == 7 * 16 && sizeof(Transform) == 128);
+static_assert(sizeof(Lighting) == 5 * 16 && sizeof(ModelUniform) == 160);
 
 struct Camera {
     glm::vec3 position{3, 2.4f, 4};
@@ -61,7 +63,7 @@ struct Sun {
     float ambientIntensity = 0.14f;
 };
 struct Material {
-    glm::vec3 albedo{0.12f, 0.52f, 0.76f};
+    glm::vec3 albedo{1.0f};
     glm::vec3 specular{0.65f};
     float shininess = 32;
 };
@@ -73,6 +75,10 @@ VkDescriptorPool descriptorPool{};
 VkDescriptorSet lightingSet{};
 VkBuffer lightingBuffer{};
 VmaAllocation lightingAllocation{};
+VkBuffer modelBuffer{};
+VmaAllocation modelAllocation{};
+VkDeviceSize modelStride{};
+constexpr uint32_t modelCount = 2;
 
 glm::vec3 direction(float yawDegrees, float pitchDegrees) {
     const float yaw = glm::radians(yawDegrees);
@@ -81,7 +87,7 @@ glm::vec3 direction(float yawDegrees, float pitchDegrees) {
 }
 
 bool createLightingResources() {
-    const VkBufferCreateInfo bufferInfo{
+    VkBufferCreateInfo bufferInfo{
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = sizeof(Lighting),
         .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
     };
@@ -92,18 +98,33 @@ bool createLightingResources() {
     if (vmaCreateBuffer(context.allocator, &bufferInfo, &memory, &lightingBuffer,
                         &lightingAllocation, nullptr) != VK_SUCCESS)
         return false;
-    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
-                                               VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(context.physical_device, &properties);
+    const auto alignment = properties.limits.minUniformBufferOffsetAlignment;
+    modelStride = (sizeof(ModelUniform) + alignment - 1) / alignment * alignment;
+    bufferInfo.size = modelCount * modelStride;
+    if (vmaCreateBuffer(context.allocator, &bufferInfo, &memory, &modelBuffer,
+                        &modelAllocation, nullptr) != VK_SUCCESS) return false;
+
+    const VkDescriptorSetLayoutBinding bindings[] = {
+        {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1,
+         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    };
     const VkDescriptorSetLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 1, .pBindings = &binding,
+        .bindingCount = 3, .pBindings = bindings,
     };
     if (vkCreateDescriptorSetLayout(context.device, &layoutInfo, nullptr, &lightingLayout) != VK_SUCCESS)
         return false;
-    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
+    const VkDescriptorPoolSize sizes[] = {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
+    };
     const VkDescriptorPoolCreateInfo poolInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
-        .poolSizeCount = 1, .pPoolSizes = &size,
+        .poolSizeCount = 3, .pPoolSizes = sizes,
     };
     if (vkCreateDescriptorPool(context.device, &poolInfo, nullptr, &descriptorPool) != VK_SUCCESS)
         return false;
@@ -114,40 +135,34 @@ bool createLightingResources() {
     if (vkAllocateDescriptorSets(context.device, &allocInfo, &lightingSet) != VK_SUCCESS)
         return false;
     const VkDescriptorBufferInfo buffer{lightingBuffer, 0, sizeof(Lighting)};
-    const VkWriteDescriptorSet write{
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = lightingSet, .dstBinding = 0,
-        .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &buffer,
+    const VkDescriptorBufferInfo model{modelBuffer, 0, sizeof(ModelUniform)};
+    const VkDescriptorImageInfo texture{assets.sampler, assets.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkWriteDescriptorSet writes[] = {
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = lightingSet, .dstBinding = 0,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &buffer},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = lightingSet, .dstBinding = 1,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .pBufferInfo = &model},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = lightingSet, .dstBinding = 2,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &texture},
     };
-    vkUpdateDescriptorSets(context.device, 1, &write, 0, nullptr);
+    vkUpdateDescriptorSets(context.device, 3, writes, 0, nullptr);
     return true;
 }
 
 bool createMesh() {
     Mesh mesh{};
+    const glm::vec2 faceUV[] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
     constexpr int triangles[] = {0, 1, 2, 2, 3, 0};
     for (int face = 0; face < 6; ++face) {
         const int* f = faces[face];
         const auto normal = glm::normalize(glm::cross(corners[f[1]] - corners[f[0]],
                                                       corners[f[2]] - corners[f[0]]));
         for (int i = 0; i < 4; ++i)
-            mesh.vertices[4 * face + i] = {corners[faces[face][i]], normal};
+            mesh.vertices[4 * face + i] = {corners[faces[face][i]], normal, faceUV[i]};
         for (int i = 0; i < 6; ++i)
             mesh.indices[6 * face + i] = uint16_t(4 * face + triangles[i]);
     }
-    const VkBufferCreateInfo info{
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = sizeof(mesh),
-        .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-    };
-    const VmaAllocationCreateInfo memory{
-        .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
-        .usage = VMA_MEMORY_USAGE_AUTO,
-    };
-    if (vmaCreateBuffer(context.allocator, &info, &memory, &meshBuffer,
-                        &meshAllocation, nullptr) != VK_SUCCESS)
-        return false;
-    return vmaCopyMemoryToAllocation(context.allocator, &mesh, meshAllocation,
-                                     0, sizeof(mesh)) == VK_SUCCESS;
+    return uploadCubeAssets(assets, &mesh, sizeof(mesh));
 }
 
 constexpr uint32_t vertexCode[] = {
@@ -169,11 +184,9 @@ VkShaderModule shaderModule(const uint32_t* code, size_t bytes) {
 }
 
 bool createPipeline(VkShaderModule vertex, VkShaderModule fragment) {
-    const VkPushConstantRange transform{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Transform)};
     const VkPipelineLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1, .pSetLayouts = &lightingLayout,
-        .pushConstantRangeCount = 1, .pPushConstantRanges = &transform,
     };
     if (vkCreatePipelineLayout(context.device, &layoutInfo, nullptr, &layout) != VK_SUCCESS)
         return false;
@@ -187,11 +200,12 @@ bool createPipeline(VkShaderModule vertex, VkShaderModule fragment) {
     const VkVertexInputAttributeDescription attributes[] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
     };
     const VkPipelineVertexInputStateCreateInfo inputs{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = 2, .pVertexAttributeDescriptions = attributes,
+        .vertexAttributeDescriptionCount = 3, .pVertexAttributeDescriptions = attributes,
     };
     const VkPipelineInputAssemblyStateCreateInfo assembly{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
@@ -244,13 +258,11 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
     projection[1][1] *= -1; // Vulkan viewport Y points down.
     const auto forward = direction(camera.yaw, camera.pitch);
     const auto view = glm::lookAt(camera.position, camera.position + forward, glm::vec3(0, 1, 0));
-    const auto model = glm::rotate(glm::mat4(1), glm::radians(rotationDegrees), glm::vec3(0, 1, 0));
-    const Transform transform{model, projection * view};
+    const auto viewProjection = projection * view;
     const Lighting lighting{
         glm::vec4(camera.position, 1), glm::vec4(-forward, orthographic ? 1.0f : 0.0f),
         glm::vec4(direction(sun.azimuth, sun.elevation), 0),
         glm::vec4(sun.color * sun.intensity, 0), glm::vec4(sun.ambientColor * sun.ambientIntensity, 0),
-        glm::vec4(material.albedo, 1), glm::vec4(material.specular, material.shininess),
     };
     // prepare() waited for the single in-flight frame before this host write.
     if (vmaCopyMemoryToAllocation(context.allocator, &lighting, lightingAllocation, 0,
@@ -265,11 +277,26 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    vkCmdBindVertexBuffers(cmd, 0, 1, &meshBuffer, &offset);
-    vkCmdBindIndexBuffer(cmd, meshBuffer, offsetof(Mesh, indices), VK_INDEX_TYPE_UINT16);
-    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &lightingSet, 0, nullptr);
-    vkCmdDrawIndexed(cmd, 36, 1, 0, 0, 0);
+    vkCmdBindVertexBuffers(cmd, 0, 1, &assets.mesh, &offset);
+    vkCmdBindIndexBuffer(cmd, assets.mesh, offsetof(Mesh, indices), VK_INDEX_TYPE_UINT16);
+    // Both draws bind the same set. The offset selects one aligned model record.
+    const glm::vec3 positions[modelCount] = {{-0.98f, 0, 0.735f}, {0.98f, 0, -0.735f}};
+    for (uint32_t i = 0; i < modelCount; ++i) {
+        const auto translation = glm::translate(glm::mat4(1), positions[i]);
+        const auto rotated = glm::rotate(translation, glm::radians(rotationDegrees + 25.0f * i), glm::vec3(0, 1, 0));
+        const auto model = glm::scale(rotated, glm::vec3(0.73f));
+        const ModelUniform object{model, viewProjection, glm::vec4(material.albedo, 1),
+                                  glm::vec4(material.specular, material.shininess)};
+        const uint32_t dynamicOffset = static_cast<uint32_t>(i * modelStride);
+        if (vmaCopyMemoryToAllocation(context.allocator, &object, modelAllocation, dynamicOffset,
+                                      sizeof(object)) != VK_SUCCESS) {
+            std::cerr << "Failed to update model uniform buffer\n";
+            return;
+        }
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                                &lightingSet, 1, &dynamicOffset);
+        vkCmdDrawIndexed(cmd, 36, 1, 0, 0, 0);
+    }
 }
 } // namespace
 
@@ -293,12 +320,13 @@ void shutdown() {
     vkDestroyDescriptorPool(context.device, descriptorPool, nullptr);
     vkDestroyDescriptorSetLayout(context.device, lightingLayout, nullptr);
     vmaDestroyBuffer(context.allocator, lightingBuffer, lightingAllocation);
-    vmaDestroyBuffer(context.allocator, meshBuffer, meshAllocation);
+    vmaDestroyBuffer(context.allocator, modelBuffer, modelAllocation);
+    destroyCubeAssets(assets);
 }
 
 void update(double) {
     ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Lab 2 - Camera and lighting", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Begin("Lab 3 - Texture mapping", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
     if (ImGui::BeginTabBar("Controls")) {
         if (ImGui::BeginTabItem("Camera")) {
             ImGui::DragFloat3("Position", &camera.position.x, 0.025f);
@@ -324,7 +352,7 @@ void update(double) {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Material")) {
-            ImGui::ColorEdit3("Albedo", &material.albedo.x);
+            ImGui::ColorEdit3("Texture tint", &material.albedo.x);
             ImGui::ColorEdit3("Specular color", &material.specular.x);
             ImGui::SliderFloat("Shininess", &material.shininess, 1, 128, "%.0f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SliderFloat("Cube rotation Y", &rotationDegrees, -180, 180, "%.0f deg");

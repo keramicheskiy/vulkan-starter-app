@@ -3,7 +3,7 @@ include(FetchContent)
 
 project(vulkan-starter-app LANGUAGES C CXX)
 
-add_executable(${PROJECT_NAME} source/main.cpp source/graphics_internal.cpp source/application.cpp)
+add_executable(${PROJECT_NAME} source/main.cpp source/graphics_internal.cpp source/application.cpp source/cube_assets.cpp)
 
 if(LINUX)
 	target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
@@ -44,6 +44,7 @@ FetchContent_Declare(
 )
 
 find_package(Vulkan REQUIRED)
+find_package(PNG REQUIRED)
 
 set(GLFW_LIBRARY_TYPE STATIC)
 set(GLFW_BUILD_EXAMPLES OFF)
@@ -60,6 +61,7 @@ FetchContent_MakeAvailable(
 target_link_libraries(${PROJECT_NAME} PRIVATE
 	glfw
 	Vulkan::Vulkan
+	PNG::PNG
 	vk-bootstrap::vk-bootstrap
 	GPUOpen::VulkanMemoryAllocator
 )
@@ -92,3 +94,12 @@ foreach(shader cube.vert cube.frag)
     )
     target_sources(${PROJECT_NAME} PRIVATE "${compiled_shader}")
 endforeach()
+
+# Copy the albedo alongside the executable, including texture-only changes.
+add_custom_target(cube_texture ALL
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/textures/cube-albedo.png"
+            "$<TARGET_FILE_DIR:${PROJECT_NAME}>/cube-albedo.png"
+    VERBATIM
+)
+add_dependencies(${PROJECT_NAME} cube_texture)
