@@ -10,6 +10,8 @@ layout(set = 0, binding = 0, std140) uniform Lighting {
     vec4 towardLight;
     vec4 lightRadiance;
     vec4 ambientRadiance;
+    mat4 lightVP;
+    vec4 shadowParameters; // x: receiver depth bias
 } scene;
 
 layout(set = 0, binding = 1, std140) uniform Model {
@@ -20,8 +22,19 @@ layout(set = 0, binding = 1, std140) uniform Model {
 } object;
 layout(set = 0, binding = 2) uniform sampler2D albedoTexture;
 
+layout(set = 0, binding = 3) uniform sampler2DShadow shadowMap;
+
+float visibility() {
+    vec4 clip = scene.lightVP * vec4(worldPosition, 1.0);
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1))) || ndc.z <= 0.0 || ndc.z >= 1.0)
+        return 1.0;
+    return texture(shadowMap, vec3(uv, ndc.z - scene.shadowParameters.x));
+}
+
 void main() {
-    vec3 albedo = texture(albedoTexture, texCoord).rgb * object.tint.rgb;
+    vec3 albedo = mix(vec3(1), texture(albedoTexture, texCoord).rgb, object.tint.a) * object.tint.rgb;
     vec3 N = normalize(worldNormal);
     vec3 L = scene.towardLight.xyz;
     vec3 V = scene.towardCameraOrtho.w > 0.5
@@ -34,5 +47,5 @@ void main() {
     }
     vec3 ambient = scene.ambientRadiance.rgb * albedo;
     vec3 direct = scene.lightRadiance.rgb * (albedo * diffuse + object.specular.rgb * highlight);
-    outColor = vec4(ambient + direct, 1.0);
+    outColor = vec4(ambient + visibility() * direct, 1.0);
 }

@@ -1,5 +1,6 @@
 #include "application.hpp"
 #include "cube_assets.hpp"
+#include "shadow_map.hpp"
 
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 #include <glm/glm.hpp>
@@ -36,6 +37,10 @@ struct Mesh {
 };
 
 CubeAssets assets;
+ShadowMap shadow;
+VkPipeline shadowPipeline{};
+float shadowRadius = 6.0f;
+float depthBias = 0.001f;
 VkPipelineLayout layout{};
 VkPipeline pipeline{};
 float rotationDegrees = 0;
@@ -45,19 +50,21 @@ bool orthographic = false;
 struct Lighting {
     glm::vec4 eyePosition, towardCameraOrtho, towardLight;
     glm::vec4 lightRadiance, ambientRadiance;
+    glm::mat4 lightVP;
+    glm::vec4 shadowParameters;
 };
 struct ModelUniform {
     glm::mat4 model, viewProjection;
     glm::vec4 tint, specular;
 };
-static_assert(sizeof(Lighting) == 5 * 16 && sizeof(ModelUniform) == 160);
+static_assert(sizeof(Lighting) == 10 * 16 && sizeof(ModelUniform) == 160);
 
 struct Camera {
-    glm::vec3 position{3, 2.4f, 4};
+    glm::vec3 position{4.2f, 3.36f, 5.6f};
     float yaw = -126.87f, pitch = -25.64f, fov = 45;
 };
 struct Sun {
-    float azimuth = 50, elevation = 54, intensity = 0.9f;
+    float azimuth = -48, elevation = 38, intensity = 0.9f;
     glm::vec3 color{1.0f, 0.94f, 0.84f};
     glm::vec3 ambientColor{1};
     float ambientIntensity = 0.14f;
@@ -78,7 +85,7 @@ VmaAllocation lightingAllocation{};
 VkBuffer modelBuffer{};
 VmaAllocation modelAllocation{};
 VkDeviceSize modelStride{};
-constexpr uint32_t modelCount = 2;
+constexpr uint32_t modelCount = 3;
 
 glm::vec3 direction(float yawDegrees, float pitchDegrees) {
     const float yaw = glm::radians(yawDegrees);
@@ -111,16 +118,17 @@ bool createLightingResources() {
         {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1,
          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, &shadow.sampler},
     };
     const VkDescriptorSetLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 3, .pBindings = bindings,
+        .bindingCount = 4, .pBindings = bindings,
     };
     if (vkCreateDescriptorSetLayout(context.device, &layoutInfo, nullptr, &lightingLayout) != VK_SUCCESS)
         return false;
     const VkDescriptorPoolSize sizes[] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2},
     };
     const VkDescriptorPoolCreateInfo poolInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
@@ -137,6 +145,7 @@ bool createLightingResources() {
     const VkDescriptorBufferInfo buffer{lightingBuffer, 0, sizeof(Lighting)};
     const VkDescriptorBufferInfo model{modelBuffer, 0, sizeof(ModelUniform)};
     const VkDescriptorImageInfo texture{assets.sampler, assets.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo shadowInfo{VK_NULL_HANDLE, shadow.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
     const VkWriteDescriptorSet writes[] = {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = lightingSet, .dstBinding = 0,
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &buffer},
@@ -144,8 +153,10 @@ bool createLightingResources() {
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .pBufferInfo = &model},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = lightingSet, .dstBinding = 2,
          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &texture},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = lightingSet, .dstBinding = 3,
+         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &shadowInfo},
     };
-    vkUpdateDescriptorSets(context.device, 3, writes, 0, nullptr);
+    vkUpdateDescriptorSets(context.device, 4, writes, 0, nullptr);
     return true;
 }
 
@@ -172,6 +183,10 @@ constexpr uint32_t fragmentCode[] = {
 #include "cube.frag.inc"
 };
 
+constexpr uint32_t shadowCode[] = {
+#include "shadow.vert.inc"
+};
+
 VkShaderModule shaderModule(const uint32_t* code, size_t bytes) {
     const VkShaderModuleCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
@@ -183,10 +198,12 @@ VkShaderModule shaderModule(const uint32_t* code, size_t bytes) {
     return module;
 }
 
-bool createPipeline(VkShaderModule vertex, VkShaderModule fragment) {
+bool createPipeline(VkShaderModule vertex, VkShaderModule fragment, VkShaderModule depthVertex) {
+    const VkPushConstantRange lightMVP{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4)};
     const VkPipelineLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1, .pSetLayouts = &lightingLayout,
+        .pushConstantRangeCount = 1, .pPushConstantRanges = &lightMVP,
     };
     if (vkCreatePipelineLayout(context.device, &layoutInfo, nullptr, &layout) != VK_SUCCESS)
         return false;
@@ -238,7 +255,7 @@ bool createPipeline(VkShaderModule vertex, VkShaderModule fragment) {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
         .dynamicStateCount = 2, .pDynamicStates = states,
     };
-    const VkGraphicsPipelineCreateInfo info{
+    VkGraphicsPipelineCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .stageCount = 2, .pStages = stages, .pVertexInputState = &inputs,
         .pInputAssemblyState = &assembly, .pViewportState = &viewport,
@@ -246,11 +263,78 @@ bool createPipeline(VkShaderModule vertex, VkShaderModule fragment) {
         .pDepthStencilState = &depth, .pColorBlendState = &blend, .pDynamicState = &dynamic,
         .layout = layout, .renderPass = context.render_pass,
     };
-    return vkCreateGraphicsPipelines(context.device, VK_NULL_HANDLE, 1, &info,
-                                     nullptr, &pipeline) == VK_SUCCESS;
+    if (vkCreateGraphicsPipelines(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline) != VK_SUCCESS)
+        return false;
+
+    const VkPipelineRenderingCreateInfo rendering{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .depthAttachmentFormat = shadow.format,
+    };
+    auto shadowStage = stages[0];
+    shadowStage.module = depthVertex;
+    auto positionInput = inputs;
+    positionInput.vertexAttributeDescriptionCount = 1;
+    info.pNext = &rendering;
+    info.renderPass = VK_NULL_HANDLE;
+    info.stageCount = 1;
+    info.pStages = &shadowStage;
+    info.pVertexInputState = &positionInput;
+    info.pColorBlendState = nullptr;
+    return vkCreateGraphicsPipelines(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &shadowPipeline) == VK_SUCCESS;
 }
 
-void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
+// The floor uses only the top face of the scaled mesh (face index 4).
+constexpr uint32_t floorIndex = modelCount - 1;
+using Models = std::array<glm::mat4, modelCount>;
+
+Models sceneModels() {
+    Models models;
+    const glm::vec3 positions[] = {{-0.98f, 0, 0.735f}, {0.98f, 0, -0.735f}};
+    for (uint32_t i = 0; i < floorIndex; ++i) {
+        const auto translation = glm::translate(glm::mat4(1), positions[i]);
+        const auto rotated = glm::rotate(translation, glm::radians(rotationDegrees + 25.0f * i), glm::vec3(0, 1, 0));
+        models[i] = glm::scale(rotated, glm::vec3(0.73f));
+    }
+    models[floorIndex] = glm::scale(glm::translate(glm::mat4(1), glm::vec3(0, -0.75f, 0)),
+                                    glm::vec3(5, 0.02f, 5));
+    return models;
+}
+
+glm::mat4 lightMatrix() {
+    const auto toSun = direction(sun.azimuth, sun.elevation);
+    const auto up = glm::abs(toSun.y) > 0.99f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
+    auto projection = glm::ortho(-shadowRadius, shadowRadius, -shadowRadius, shadowRadius, 0.1f, 28.0f);
+    projection[1][1] *= -1;
+    return projection * glm::lookAt(toSun * 12.0f, glm::vec3(0), up);
+}
+
+void bindSceneMesh(VkCommandBuffer cmd, VkExtent2D extent) {
+    const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
+    const VkRect2D scissor{{0, 0}, extent};
+    const VkDeviceSize offset = offsetof(Mesh, vertices);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindVertexBuffers(cmd, 0, 1, &assets.mesh, &offset);
+    vkCmdBindIndexBuffer(cmd, assets.mesh, offsetof(Mesh, indices), VK_INDEX_TYPE_UINT16);
+}
+
+void drawObject(VkCommandBuffer cmd, uint32_t i) {
+    if (i == floorIndex) vkCmdDrawIndexed(cmd, 6, 1, 24, 0, 0);
+    else vkCmdDrawIndexed(cmd, 36, 1, 0, 0, 0);
+}
+
+void renderShadowMap(VkCommandBuffer cmd, const Models& models, const glm::mat4& lightVP) {
+    shadow.begin(cmd);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
+    bindSceneMesh(cmd, {ShadowMap::size, ShadowMap::size});
+    for (uint32_t i = 0; i < modelCount; ++i) {
+        const auto lightMVP = lightVP * models[i];
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(lightMVP), &lightMVP);
+        drawObject(cmd, i);
+    }
+    shadow.end(cmd);
+}
+
+void drawScene(VkCommandBuffer cmd, VkExtent2D extent, const Models& models, const glm::mat4& lightVP) {
     const float aspect = float(extent.width) / float(extent.height);
     glm::mat4 projection = orthographic
         ? glm::ortho(-2.5f * aspect, 2.5f * aspect, -2.5f, 2.5f, 0.1f, 50.0f)
@@ -263,6 +347,7 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
         glm::vec4(camera.position, 1), glm::vec4(-forward, orthographic ? 1.0f : 0.0f),
         glm::vec4(direction(sun.azimuth, sun.elevation), 0),
         glm::vec4(sun.color * sun.intensity, 0), glm::vec4(sun.ambientColor * sun.ambientIntensity, 0),
+        lightVP, glm::vec4(depthBias, 0, 0, 0),
     };
     // prepare() waited for the single in-flight frame before this host write.
     if (vmaCopyMemoryToAllocation(context.allocator, &lighting, lightingAllocation, 0,
@@ -271,22 +356,13 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
         return;
     }
 
-    const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
-    const VkRect2D scissor{{0, 0}, extent};
-    const VkDeviceSize offset = offsetof(Mesh, vertices);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
-    vkCmdBindVertexBuffers(cmd, 0, 1, &assets.mesh, &offset);
-    vkCmdBindIndexBuffer(cmd, assets.mesh, offsetof(Mesh, indices), VK_INDEX_TYPE_UINT16);
-    // Both draws bind the same set. The offset selects one aligned model record.
-    const glm::vec3 positions[modelCount] = {{-0.98f, 0, 0.735f}, {0.98f, 0, -0.735f}};
+    bindSceneMesh(cmd, extent);
     for (uint32_t i = 0; i < modelCount; ++i) {
-        const auto translation = glm::translate(glm::mat4(1), positions[i]);
-        const auto rotated = glm::rotate(translation, glm::radians(rotationDegrees + 25.0f * i), glm::vec3(0, 1, 0));
-        const auto model = glm::scale(rotated, glm::vec3(0.73f));
-        const ModelUniform object{model, viewProjection, glm::vec4(material.albedo, 1),
-                                  glm::vec4(material.specular, material.shininess)};
+        const bool floor = i == floorIndex;
+        const glm::vec4 tint = floor ? glm::vec4(0.54f, 0.57f, 0.60f, 0) : glm::vec4(material.albedo, 1);
+        const glm::vec4 gloss = floor ? glm::vec4(0, 0, 0, 1) : glm::vec4(material.specular, material.shininess);
+        const ModelUniform object{models[i], viewProjection, tint, gloss};
         const uint32_t dynamicOffset = static_cast<uint32_t>(i * modelStride);
         if (vmaCopyMemoryToAllocation(context.allocator, &object, modelAllocation, dynamicOffset,
                                       sizeof(object)) != VK_SUCCESS) {
@@ -295,7 +371,7 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
         }
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
                                 &lightingSet, 1, &dynamicOffset);
-        vkCmdDrawIndexed(cmd, 36, 1, 0, 0, 0);
+        drawObject(cmd, i);
     }
 }
 } // namespace
@@ -303,7 +379,10 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
 bool initialize() {
     const auto vertex = shaderModule(vertexCode, sizeof(vertexCode));
     const auto fragment = shaderModule(fragmentCode, sizeof(fragmentCode));
-    const bool ready = vertex && fragment && createMesh() && createLightingResources() && createPipeline(vertex, fragment);
+    const auto depthVertex = shaderModule(shadowCode, sizeof(shadowCode));
+    const bool ready = vertex && fragment && depthVertex && createMesh() && shadow.initialize() &&
+                       createLightingResources() && createPipeline(vertex, fragment, depthVertex);
+    vkDestroyShaderModule(context.device, depthVertex, nullptr);
     vkDestroyShaderModule(context.device, vertex, nullptr);
     vkDestroyShaderModule(context.device, fragment, nullptr);
     if (!ready) {
@@ -315,18 +394,20 @@ bool initialize() {
 
 void shutdown() {
     vkQueueWaitIdle(context.graphics_queue);
+    vkDestroyPipeline(context.device, shadowPipeline, nullptr);
     vkDestroyPipeline(context.device, pipeline, nullptr);
     vkDestroyPipelineLayout(context.device, layout, nullptr);
     vkDestroyDescriptorPool(context.device, descriptorPool, nullptr);
     vkDestroyDescriptorSetLayout(context.device, lightingLayout, nullptr);
     vmaDestroyBuffer(context.allocator, lightingBuffer, lightingAllocation);
     vmaDestroyBuffer(context.allocator, modelBuffer, modelAllocation);
+    shadow.destroy();
     destroyCubeAssets(assets);
 }
 
 void update(double) {
     ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Lab 3 - Texture mapping", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::Begin("Lab 4 - Shadow mapping", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
     if (ImGui::BeginTabBar("Controls")) {
         if (ImGui::BeginTabItem("Camera")) {
             ImGui::DragFloat3("Position", &camera.position.x, 0.025f);
@@ -343,6 +424,8 @@ void update(double) {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Light")) {
+            ImGui::SliderFloat("Shadow half-width", &shadowRadius, 2, 12, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Depth bias", &depthBias, 0, 0.012f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
             ImGui::SliderFloat("Sun azimuth", &sun.azimuth, -180, 180, "%.0f deg");
             ImGui::SliderFloat("Sun elevation", &sun.elevation, -90, 90, "%.0f deg");
             ImGui::ColorEdit3("Sun color", &sun.color.x);
@@ -385,8 +468,11 @@ void render(const graphics::internal::FrameData& fd) {
 		.clearValueCount = 2,
 		.pClearValues = clear_values,
 	};
+	const auto models = sceneModels();
+	const auto lightVP = lightMatrix();
+	renderShadowMap(fd.command_buffer, models, lightVP);
 	vkCmdBeginRenderPass(fd.command_buffer, &render_pass, VK_SUBPASS_CONTENTS_INLINE);
-	drawCube(fd.command_buffer, context.swapchain_extent);
+	drawScene(fd.command_buffer, context.swapchain_extent, models, lightVP);
 	vkCmdEndRenderPass(fd.command_buffer);
 	vkEndCommandBuffer(fd.command_buffer);
 }

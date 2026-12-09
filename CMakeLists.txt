@@ -3,7 +3,7 @@ include(FetchContent)
 
 project(vulkan-starter-app LANGUAGES C CXX)
 
-add_executable(${PROJECT_NAME} source/main.cpp source/graphics_internal.cpp source/application.cpp source/cube_assets.cpp)
+add_executable(${PROJECT_NAME} source/main.cpp source/graphics_internal.cpp source/application.cpp source/cube_assets.cpp source/shadow_map.cpp)
 
 if(LINUX)
 	target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
@@ -83,7 +83,7 @@ set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${shader_dir}")
 target_include_directories(${PROJECT_NAME} PRIVATE "${shader_dir}" "${GLM_INCLUDE_DIR}")
 
-foreach(shader cube.vert cube.frag)
+foreach(shader cube.vert cube.frag shadow.vert)
     set(source_shader "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}")
     set(compiled_shader "${shader_dir}/${shader}.inc")
     add_custom_command(
