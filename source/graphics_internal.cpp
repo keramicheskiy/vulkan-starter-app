@@ -12,12 +12,12 @@
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable: 4100 4189 4324)
-#endif // _MSC_VER
+#endif
 #define VMA_IMPLEMENTATION
 #include <vk_mem_alloc.h>
 #ifdef _MSC_VER
 #pragma warning(pop)
-#endif // _MSC_VER
+#endif
 
 #include <backends/imgui_impl_vulkan.h>
 
@@ -371,7 +371,7 @@ bool rebuildSwapchain(uint32_t width, uint32_t height) {
 	return true;
 }
 
-} // namespace
+}
 
 Context context;
 
@@ -408,7 +408,6 @@ bool initialize(GLFWwindow* const window) {
 
 	auto vkb_physical_device = pds_result.value();
 
-	// The starter's D24/S8 format is optional on Metal devices.
 	for (VkFormat candidate : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM}) {
 		VkFormatProperties properties{};
 		vkGetPhysicalDeviceFormatProperties(vkb_physical_device.physical_device, candidate, &properties);
@@ -793,4 +792,4 @@ void submitAndPresent() {
 	}
 }
 
-} // namespace graphics::internal
+}

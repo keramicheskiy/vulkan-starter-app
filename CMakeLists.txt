@@ -74,7 +74,6 @@ target_sources(${PROJECT_NAME} PRIVATE
 	${imgui_SOURCE_DIR}/imgui_widgets.cpp
 )
 
-# Embed compiled SPIR-V so the executable can start from any directory.
 find_program(GLSLC_EXECUTABLE glslc HINTS "$ENV{VULKAN_SDK}/bin" REQUIRED)
 find_path(GLM_INCLUDE_DIR glm/glm.hpp HINTS ${Vulkan_INCLUDE_DIRS} REQUIRED)
 set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")

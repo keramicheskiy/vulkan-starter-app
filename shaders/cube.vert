@@ -12,7 +12,6 @@ layout(push_constant) uniform Transform {
 void main() {
     vec4 world = transform.model * vec4(position, 1.0);
     worldPosition = world.xyz;
-    // The cube's model transform is a rotation.
     worldNormal = mat3(transform.model) * normal;
     gl_Position = transform.viewProjection * world;
 }

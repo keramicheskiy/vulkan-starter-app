@@ -5,12 +5,12 @@ layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 0, std140) uniform Lighting {
     vec4 eyePosition;
-    vec4 towardCameraOrtho; // w is 1 for orthographic projection
+    vec4 towardCameraOrtho;
     vec4 towardLight;
     vec4 lightRadiance;
     vec4 ambientRadiance;
     vec4 albedo;
-    vec4 specular; // rgb = highlight color, w = shininess
+    vec4 specular;
 } scene;
 
 void main() {
