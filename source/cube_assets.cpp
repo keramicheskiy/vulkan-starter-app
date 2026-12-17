@@ -105,7 +105,7 @@ bool copyToGpu(Upload& upload, const CubeAssets& assets, VkDeviceSize meshBytes,
     return vkQueueSubmit(context.graphics_queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS &&
            vkQueueWaitIdle(context.graphics_queue) == VK_SUCCESS;
 }
-} // namespace
+}
 
 bool uploadCubeAssets(CubeAssets& assets, const void* mesh, VkDeviceSize meshBytes) {
     const auto path = texturePath();
@@ -177,4 +177,4 @@ void destroyCubeAssets(const CubeAssets& assets) {
     vmaDestroyImage(context.allocator, assets.image, assets.imageMemory);
     vmaDestroyBuffer(context.allocator, assets.mesh, assets.meshMemory);
 }
-} // namespace application
+}

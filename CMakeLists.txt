@@ -76,7 +76,6 @@ target_sources(${PROJECT_NAME} PRIVATE
 	${imgui_SOURCE_DIR}/imgui_widgets.cpp
 )
 
-# Embed compiled SPIR-V so the executable can start from any directory.
 find_program(GLSLC_EXECUTABLE glslc HINTS "$ENV{VULKAN_SDK}/bin" REQUIRED)
 find_path(GLM_INCLUDE_DIR glm/glm.hpp HINTS ${Vulkan_INCLUDE_DIRS} REQUIRED)
 set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -95,7 +94,6 @@ foreach(shader cube.vert cube.frag)
     target_sources(${PROJECT_NAME} PRIVATE "${compiled_shader}")
 endforeach()
 
-# Copy the albedo alongside the executable, including texture-only changes.
 add_custom_target(cube_texture ALL
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/textures/cube-albedo.png"

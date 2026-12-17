@@ -21,7 +21,6 @@ struct Vertex {
     glm::vec2 uv;
 };
 
-// Four vertices per face keep each face flat shaded.
 const glm::vec3 corners[] = {
     {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,1,-1},
     {-1,-1, 1}, {1,-1, 1}, {1,1, 1}, {-1,1, 1},
@@ -41,7 +40,6 @@ VkPipeline pipeline{};
 float rotationDegrees = 0;
 bool orthographic = false;
 
-// These vec4 fields follow the std140 layout in cube.frag.
 struct Lighting {
     glm::vec4 eyePosition, towardCameraOrtho, towardLight;
     glm::vec4 lightRadiance, ambientRadiance;
@@ -255,7 +253,7 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
     glm::mat4 projection = orthographic
         ? glm::ortho(-2.5f * aspect, 2.5f * aspect, -2.5f, 2.5f, 0.1f, 50.0f)
         : glm::perspective(glm::radians(camera.fov), aspect, 0.1f, 50.0f);
-    projection[1][1] *= -1; // Vulkan viewport Y points down.
+    projection[1][1] *= -1;
     const auto forward = direction(camera.yaw, camera.pitch);
     const auto view = glm::lookAt(camera.position, camera.position + forward, glm::vec3(0, 1, 0));
     const auto viewProjection = projection * view;
@@ -264,7 +262,6 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
         glm::vec4(direction(sun.azimuth, sun.elevation), 0),
         glm::vec4(sun.color * sun.intensity, 0), glm::vec4(sun.ambientColor * sun.ambientIntensity, 0),
     };
-    // prepare() waited for the single in-flight frame before this host write.
     if (vmaCopyMemoryToAllocation(context.allocator, &lighting, lightingAllocation, 0,
                                   sizeof(lighting)) != VK_SUCCESS) {
         std::cerr << "Failed to update lighting uniform buffer\n";
@@ -279,7 +276,6 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindVertexBuffers(cmd, 0, 1, &assets.mesh, &offset);
     vkCmdBindIndexBuffer(cmd, assets.mesh, offsetof(Mesh, indices), VK_INDEX_TYPE_UINT16);
-    // Both draws bind the same set. The offset selects one aligned model record.
     const glm::vec3 positions[modelCount] = {{-0.98f, 0, 0.735f}, {0.98f, 0, -0.735f}};
     for (uint32_t i = 0; i < modelCount; ++i) {
         const auto translation = glm::translate(glm::mat4(1), positions[i]);
@@ -298,7 +294,7 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
         vkCmdDrawIndexed(cmd, 36, 1, 0, 0, 0);
     }
 }
-} // namespace
+}
 
 bool initialize() {
     const auto vertex = shaderModule(vertexCode, sizeof(vertexCode));
@@ -365,7 +361,6 @@ void update(double) {
 
 void render(const graphics::internal::FrameData& fd) {
 	const auto& context = graphics::internal::context;
-	// prepare() has waited for the previous frame before we reuse this buffer.
 	vkResetCommandBuffer(fd.command_buffer, 0);
 	const VkCommandBufferBeginInfo begin = {
 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -391,4 +386,4 @@ void render(const graphics::internal::FrameData& fd) {
 	vkEndCommandBuffer(fd.command_buffer);
 }
 
-} // namespace application
+}
