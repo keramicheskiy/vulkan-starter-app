@@ -22,7 +22,6 @@ struct Vertex {
     glm::vec2 uv;
 };
 
-// Four vertices per face keep each face flat shaded.
 const glm::vec3 corners[] = {
     {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,1,-1},
     {-1,-1, 1}, {1,-1, 1}, {1,1, 1}, {-1,1, 1},
@@ -46,7 +45,6 @@ VkPipeline pipeline{};
 float rotationDegrees = 0;
 bool orthographic = false;
 
-// These vec4 fields follow the std140 layout in cube.frag.
 struct Lighting {
     glm::vec4 eyePosition, towardCameraOrtho, towardLight;
     glm::vec4 lightRadiance, ambientRadiance;
@@ -282,7 +280,6 @@ bool createPipeline(VkShaderModule vertex, VkShaderModule fragment, VkShaderModu
     return vkCreateGraphicsPipelines(context.device, VK_NULL_HANDLE, 1, &info, nullptr, &shadowPipeline) == VK_SUCCESS;
 }
 
-// The floor uses only the top face of the scaled mesh (face index 4).
 constexpr uint32_t floorIndex = modelCount - 1;
 using Models = std::array<glm::mat4, modelCount>;
 
@@ -339,7 +336,7 @@ void drawScene(VkCommandBuffer cmd, VkExtent2D extent, const Models& models, con
     glm::mat4 projection = orthographic
         ? glm::ortho(-2.5f * aspect, 2.5f * aspect, -2.5f, 2.5f, 0.1f, 50.0f)
         : glm::perspective(glm::radians(camera.fov), aspect, 0.1f, 50.0f);
-    projection[1][1] *= -1; // Vulkan viewport Y points down.
+    projection[1][1] *= -1;
     const auto forward = direction(camera.yaw, camera.pitch);
     const auto view = glm::lookAt(camera.position, camera.position + forward, glm::vec3(0, 1, 0));
     const auto viewProjection = projection * view;
@@ -349,7 +346,6 @@ void drawScene(VkCommandBuffer cmd, VkExtent2D extent, const Models& models, con
         glm::vec4(sun.color * sun.intensity, 0), glm::vec4(sun.ambientColor * sun.ambientIntensity, 0),
         lightVP, glm::vec4(depthBias, 0, 0, 0),
     };
-    // prepare() waited for the single in-flight frame before this host write.
     if (vmaCopyMemoryToAllocation(context.allocator, &lighting, lightingAllocation, 0,
                                   sizeof(lighting)) != VK_SUCCESS) {
         std::cerr << "Failed to update lighting uniform buffer\n";
@@ -374,7 +370,7 @@ void drawScene(VkCommandBuffer cmd, VkExtent2D extent, const Models& models, con
         drawObject(cmd, i);
     }
 }
-} // namespace
+}
 
 bool initialize() {
     const auto vertex = shaderModule(vertexCode, sizeof(vertexCode));
@@ -448,7 +444,6 @@ void update(double) {
 
 void render(const graphics::internal::FrameData& fd) {
 	const auto& context = graphics::internal::context;
-	// prepare() has waited for the previous frame before we reuse this buffer.
 	vkResetCommandBuffer(fd.command_buffer, 0);
 	const VkCommandBufferBeginInfo begin = {
 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -477,4 +472,4 @@ void render(const graphics::internal::FrameData& fd) {
 	vkEndCommandBuffer(fd.command_buffer);
 }
 
-} // namespace application
+}

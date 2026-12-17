@@ -17,7 +17,6 @@ void main() {
     vec4 world = transform.model * vec4(position, 1.0);
     texCoord = uv;
     worldPosition = world.xyz;
-    // The cubes use rotation and uniform scale.
     worldNormal = mat3(transform.model) * normal;
     gl_Position = transform.viewProjection * world;
 }

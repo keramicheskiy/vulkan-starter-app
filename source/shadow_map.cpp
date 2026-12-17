@@ -45,7 +45,6 @@ bool ShadowMap::initialize() {
 }
 
 void ShadowMap::begin(VkCommandBuffer cmd) const {
-    // The map is fully cleared each frame. Discard its previous depth values.
     const VkImageMemoryBarrier barrier{
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,

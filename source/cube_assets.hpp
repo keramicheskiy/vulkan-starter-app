@@ -16,4 +16,4 @@ struct CubeAssets {
 bool uploadCubeAssets(CubeAssets& assets, const void* mesh, VkDeviceSize meshBytes);
 void destroyCubeAssets(const CubeAssets& assets);
 
-} // namespace application
+}
