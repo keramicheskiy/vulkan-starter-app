@@ -19,7 +19,6 @@ struct Vertex {
     glm::vec3 color;
 };
 
-// Four vertices per face keep each face a single color.
 const glm::vec3 corners[] = {
     {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,1,-1},
     {-1,-1, 1}, {1,-1, 1}, {1,1, 1}, {-1,1, 1},
@@ -159,7 +158,7 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
     glm::mat4 projection = orthographic
         ? glm::ortho(-2.5f * aspect, 2.5f * aspect, -2.5f, 2.5f, 0.1f, 50.0f)
         : glm::perspective(glm::radians(45.0f), aspect, 0.1f, 50.0f);
-    projection[1][1] *= -1; // Vulkan viewport Y points down.
+    projection[1][1] *= -1;
     const auto view = glm::lookAt(glm::vec3(3, 2.4f, 4), glm::vec3(0), glm::vec3(0, 1, 0));
     const auto model = glm::rotate(glm::mat4(1), glm::radians(rotationDegrees), glm::vec3(0, 1, 0));
     const auto mvp = projection * view * model;
@@ -175,7 +174,7 @@ void drawCube(VkCommandBuffer cmd, VkExtent2D extent) {
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(mvp), &mvp);
     vkCmdDrawIndexed(cmd, 36, 1, 0, 0, 0);
 }
-} // namespace
+}
 
 bool initialize() {
     const auto vertex = shaderModule(vertexCode, sizeof(vertexCode));
@@ -207,7 +206,6 @@ void update(double) {
 
 void render(const graphics::internal::FrameData& fd) {
 	const auto& context = graphics::internal::context;
-	// prepare() has waited for the previous frame before we reuse this buffer.
 	vkResetCommandBuffer(fd.command_buffer, 0);
 	const VkCommandBufferBeginInfo begin = {
 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -233,4 +231,4 @@ void render(const graphics::internal::FrameData& fd) {
 	vkEndCommandBuffer(fd.command_buffer);
 }
 
-} // namespace application
+}
